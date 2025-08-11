@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>F1 Driver Championship Odds</title>
-    <script src="https://cdn.plot.ly/plotly-latest.min.js"></script>
+    <script src="https://cdn.plot.ly/plotly-3.1.0.min.js"></script>
     <style>
         * {
             margin: 0;
@@ -142,6 +142,26 @@
             margin-top: 20px;
         }
         
+        .session-status {
+            background: rgba(225, 6, 0, 0.1);
+            border: 1px solid #e10600;
+            border-radius: 10px;
+            padding: 15px;
+            margin: 20px 0;
+            text-align: center;
+        }
+        
+        .session-active {
+            background: rgba(0, 255, 0, 0.1);
+            border-color: #00ff00;
+            animation: pulse 2s infinite;
+        }
+        
+        .session-upcoming {
+            background: rgba(255, 165, 0, 0.1);
+            border-color: #ffa500;
+        }
+        
         .error {
             background: rgba(255, 0, 0, 0.1);
             border: 1px solid #ff0000;
@@ -167,6 +187,20 @@
         <header>
             <h1>F1 Championship Odds Tracker</h1>
             <p class="subtitle">Live championship probabilities and driver progression</p>
+            <div style="margin: 20px 0;">
+                <select id="year-selector" style="
+                    background: rgba(255, 255, 255, 0.1);
+                    color: white;
+                    border: 2px solid #e10600;
+                    padding: 10px 20px;
+                    font-size: 1.1em;
+                    border-radius: 5px;
+                    cursor: pointer;
+                    outline: none;
+                ">
+                    <option value="" disabled selected>Select Season</option>
+                </select>
+            </div>
             <p class="current-date" id="current-date"></p>
         </header>
         
@@ -189,6 +223,10 @@
             </div>
         </div>
         
+        <div id="session-status" class="session-status" style="display: none;">
+            <div id="session-info"></div>
+        </div>
+        
         <div class="charts-container">
             <div class="chart">
                 <div id="odds-chart" class="loading">Loading championship odds...</div>
@@ -208,7 +246,7 @@
                         <th>Driver</th>
                         <th>Team</th>
                         <th>Points</th>
-                        <th>Win %</th>
+                        <th id="win-column-header">Win %</th>
                     </tr>
                 </thead>
                 <tbody id="standings-body">
@@ -226,6 +264,8 @@
     
     <script>
         let updateInterval;
+        let currentYear = new Date().getFullYear();
+        let selectedYear = currentYear;
         
         function updateCurrentDate() {
             const now = new Date();
@@ -241,9 +281,10 @@
             document.getElementById('current-date').textContent = dateStr;
         }
         
-        async function fetchData() {
+        async function fetchData(year = null) {
             try {
-                const response = await fetch('/api/data');
+                const url = year ? `/api/data/${year}` : '/api/data';
+                const response = await fetch(url);
                 const data = await response.json();
                 return data;
             } catch (error) {
@@ -252,9 +293,10 @@
             }
         }
         
-        async function fetchCharts() {
+        async function fetchCharts(year = null) {
             try {
-                const response = await fetch('/api/charts');
+                const url = year ? `/api/charts/${year}` : '/api/charts';
+                const response = await fetch(url);
                 const charts = await response.json();
                 return charts;
             } catch (error) {
@@ -276,8 +318,83 @@
             if (data.driver_standings.length > 0) {
                 const leader = data.driver_standings[0];
                 document.getElementById('leader-name').textContent = leader.abbreviation;
-                const leaderOdds = data.championship_odds[leader.abbreviation] || 0;
-                document.getElementById('leader-odds').textContent = `${leaderOdds.toFixed(1)}%`;
+                
+                // Only show odds for current year
+                if (selectedYear === currentYear && data.championship_odds) {
+                    const leaderOdds = data.championship_odds[leader.abbreviation] || 0;
+                    document.getElementById('leader-odds').textContent = `${leaderOdds.toFixed(1)}%`;
+                } else {
+                    document.getElementById('leader-odds').textContent = `${leader.points} pts`;
+                }
+                
+                // Update column header
+                const winHeader = document.getElementById('win-column-header');
+                winHeader.textContent = selectedYear === currentYear ? 'Win %' : 'Final';
+            }
+            
+            // Update session status for current year
+            updateSessionStatus(data);
+        }
+        
+        function updateSessionStatus(data) {
+            const statusDiv = document.getElementById('session-status');
+            const infoDiv = document.getElementById('session-info');
+            
+            if (selectedYear !== currentYear) {
+                statusDiv.style.display = 'none';
+                return;
+            }
+            
+            if (data.active_sessions && data.active_sessions.length > 0) {
+                const session = data.active_sessions[0];
+                statusDiv.className = 'session-status session-active';
+                statusDiv.style.display = 'block';
+                infoDiv.innerHTML = `
+                    🔴 <strong>LIVE:</strong> ${session.session_name}<br>
+                    <strong>${session.event_name}</strong>
+                `;
+                
+                // Update more frequently during live sessions (2 minutes)
+                if (updateInterval) {
+                    clearInterval(updateInterval);
+                    updateInterval = setInterval(updateAll, 2 * 60 * 1000);
+                }
+            } else if (data.upcoming_sessions && data.upcoming_sessions.length > 0) {
+                const session = data.upcoming_sessions[0];
+                const startTime = new Date(session.start_time);
+                const timeUntil = startTime - new Date();
+                const hoursUntil = Math.floor(timeUntil / (1000 * 60 * 60));
+                const minutesUntil = Math.floor((timeUntil % (1000 * 60 * 60)) / (1000 * 60));
+                
+                statusDiv.className = 'session-status session-upcoming';
+                statusDiv.style.display = 'block';
+                
+                if (timeUntil < 24 * 60 * 60 * 1000) { // Less than 24 hours
+                    infoDiv.innerHTML = `
+                        🟡 <strong>NEXT:</strong> ${session.session_name}<br>
+                        <strong>${session.event_name}</strong><br>
+                        Starts in ${hoursUntil}h ${minutesUntil}m
+                    `;
+                } else {
+                    infoDiv.innerHTML = `
+                        📅 <strong>NEXT RACE:</strong> ${session.event_name}<br>
+                        ${startTime.toLocaleDateString()} at ${startTime.toLocaleTimeString()}
+                    `;
+                }
+                
+                // Normal update frequency when not live
+                if (updateInterval) {
+                    clearInterval(updateInterval);
+                    updateInterval = setInterval(updateAll, 5 * 60 * 1000);
+                }
+            } else {
+                statusDiv.style.display = 'none';
+                
+                // Slow update frequency when no sessions
+                if (updateInterval) {
+                    clearInterval(updateInterval);
+                    updateInterval = setInterval(updateAll, 30 * 60 * 1000); // 30 minutes
+                }
             }
         }
         
@@ -291,12 +408,16 @@
                 const row = tbody.insertRow();
                 const posClass = index < 3 ? `position-${index + 1}` : '';
                 
+                const winProb = selectedYear === currentYear && data.championship_odds 
+                    ? `${(data.championship_odds[driver.abbreviation] || 0).toFixed(1)}%`
+                    : '-';
+                
                 row.innerHTML = `
                     <td class="${posClass}">${index + 1}</td>
                     <td><strong>${driver.abbreviation}</strong> - ${driver.name}</td>
                     <td>${driver.team || '-'}</td>
                     <td><strong>${driver.points}</strong></td>
-                    <td>${(data.championship_odds[driver.abbreviation] || 0).toFixed(1)}%</td>
+                    <td>${winProb}</td>
                 `;
             });
         }
@@ -322,22 +443,37 @@
             }
         }
         
-        async function updateAll() {
+        async function updateAll(year = null) {
             document.body.classList.add('updating');
             
-            const data = await fetchData();
-            const charts = await fetchCharts();
+            selectedYear = year || currentYear;
+            const data = await fetchData(selectedYear);
+            const charts = await fetchCharts(selectedYear);
             
             if (data) {
                 updateStats(data);
                 updateStandings(data);
                 
+                // Initialize year selector if needed
+                if (data.available_years) {
+                    initYearSelector(data.available_years);
+                }
+                
                 if (data.last_update) {
                     const updateTime = new Date(data.last_update);
-                    document.getElementById('update-info').innerHTML = `
-                        Last updated: ${updateTime.toLocaleString()}<br>
-                        Next update in ~6 hours
-                    `;
+                    let updateText;
+                    
+                    if (selectedYear === currentYear) {
+                        if (data.is_session_active) {
+                            updateText = `🔴 LIVE SESSION - Updating every 2 minutes<br>Last updated: ${updateTime.toLocaleTimeString()}`;
+                        } else {
+                            updateText = `Last updated: ${updateTime.toLocaleString()}<br>Smart updates during F1 sessions`;
+                        }
+                    } else {
+                        updateText = `${selectedYear} Season Data<br>Races completed: ${data.races_completed}/${data.total_races}`;
+                    }
+                    
+                    document.getElementById('update-info').innerHTML = updateText;
                 }
             }
             
@@ -346,6 +482,29 @@
             }
             
             document.body.classList.remove('updating');
+        }
+        
+        function initYearSelector(years) {
+            const selector = document.getElementById('year-selector');
+            
+            // Only initialize once
+            if (selector.options.length > 1) return;
+            
+            selector.innerHTML = '';
+            years.forEach(year => {
+                const option = document.createElement('option');
+                option.value = year;
+                option.textContent = year === currentYear ? `${year} (Current)` : `${year} Season`;
+                if (year === selectedYear) {
+                    option.selected = true;
+                }
+                selector.appendChild(option);
+            });
+            
+            selector.addEventListener('change', (e) => {
+                const year = parseInt(e.target.value);
+                updateAll(year);
+            });
         }
         
         // Initial load
