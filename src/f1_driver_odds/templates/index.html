@@ -45,6 +45,14 @@
             font-size: 1.1em;
         }
         
+        .current-date {
+            color: #e10600;
+            font-size: 1.2em;
+            margin-top: 15px;
+            font-weight: 500;
+            letter-spacing: 1px;
+        }
+        
         .stats-container {
             display: grid;
             grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
@@ -159,6 +167,7 @@
         <header>
             <h1>F1 Championship Odds Tracker</h1>
             <p class="subtitle">Live championship probabilities and driver progression</p>
+            <p class="current-date" id="current-date"></p>
         </header>
         
         <div id="stats" class="stats-container">
@@ -217,6 +226,20 @@
     
     <script>
         let updateInterval;
+        
+        function updateCurrentDate() {
+            const now = new Date();
+            const options = { 
+                weekday: 'long', 
+                year: 'numeric', 
+                month: 'long', 
+                day: 'numeric',
+                hour: '2-digit',
+                minute: '2-digit'
+            };
+            const dateStr = now.toLocaleDateString('en-US', options);
+            document.getElementById('current-date').textContent = dateStr;
+        }
         
         async function fetchData() {
             try {
@@ -326,9 +349,13 @@
         }
         
         // Initial load
+        updateCurrentDate();
         updateAll();
         
-        // Refresh every 5 minutes
+        // Update date every minute
+        setInterval(updateCurrentDate, 60 * 1000);
+        
+        // Refresh data every 5 minutes
         updateInterval = setInterval(updateAll, 5 * 60 * 1000);
         
         // Clean up on page unload
