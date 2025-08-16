@@ -9,25 +9,65 @@ import json
 from datetime import datetime, timedelta
 import logging
 import os
+from typing import Dict, List, Optional, Tuple, Any
 
+# Application Configuration
+APP_HOST = '0.0.0.0'
+APP_PORT = 5050
+DEBUG_MODE = False
+
+# F1 Points System (1st to 10th place)
+F1_POINTS_SYSTEM = [25, 18, 15, 12, 10, 8, 6, 4, 2, 1] + [0] * 10
+
+# Monte Carlo Simulation Settings
+MONTE_CARLO_SIMULATIONS = 10000
+POSITION_WEIGHT_EXPONENT = 1.5
+RANDOMNESS_STANDARD_DEVIATION = 0.3
+MINIMUM_WEIGHT = 0.01
+
+# Update Schedule Settings
+RACE_WEEKEND_CHECK_MINUTES = 10
+REGULAR_UPDATE_HOURS = 6
+POST_RACE_DATA_DELAY_HOURS = 4
+
+# Session Duration Map (in hours)
+SESSION_DURATIONS = {
+    'Practice 1': 1.5,
+    'Practice 2': 1.5,
+    'Practice 3': 1,
+    'Sprint Qualifying': 1,
+    'Sprint': 1,
+    'Qualifying': 1,
+    'Race': 2
+}
+
+# Chart Configuration
+TOP_DRIVERS_DISPLAY_COUNT = 10
+CHART_LINE_WIDTH = 1.5
+CHART_MARKER_SIZE = 6
+
+# Initialize logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+# Initialize Flask app
 app = Flask(__name__)
 
+# Setup FastF1 cache
 cache_dir = os.path.join(os.path.dirname(__file__), 'cache')
 os.makedirs(cache_dir, exist_ok=True)
 fastf1.Cache.enable_cache(cache_dir)
 
+# Initialize background scheduler
 scheduler = BackgroundScheduler()
 scheduler.start()
 
-# Store data for multiple seasons
-seasons_data = {}
+# Global data storage
+seasons_data: Dict[int, Dict[str, Any]] = {}
 current_year = datetime.now().year
 
-# Initialize with empty data for current year
-championship_data = {
+# Initialize championship data for current year
+championship_data: Dict[str, Any] = {
     'last_update': None,
     'driver_standings': [],
     'championship_odds': {},
@@ -37,7 +77,7 @@ championship_data = {
     'year': current_year
 }
 
-def get_next_race_date():
+def get_next_race_date() -> Optional[pd.Timestamp]:
     """Get the date of the next race from the F1 schedule"""
     try:
         current_year = datetime.now().year
@@ -65,7 +105,7 @@ def get_next_race_date():
         logger.error(f"Error getting next race date: {e}")
         return None
 
-def get_current_f1_sessions():
+def get_current_f1_sessions() -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Get all F1 sessions happening now or within the next few hours"""
     try:
         current_year = datetime.now().year
@@ -89,19 +129,8 @@ def get_current_f1_sessions():
                     if session_time.tz is None:
                         session_time = session_time.tz_localize('UTC')
                     
-                    # Session duration estimates (in hours)
-                    duration_map = {
-                        'Practice 1': 1.5,
-                        'Practice 2': 1.5, 
-                        'Practice 3': 1,
-                        'Sprint Qualifying': 1,
-                        'Sprint': 1,
-                        'Qualifying': 1,
-                        'Race': 2
-                    }
-                    
                     session_name = event[session_name_key]
-                    duration = duration_map.get(session_name, 1.5)
+                    duration = SESSION_DURATIONS.get(session_name, 1.5)
                     session_end = session_time + timedelta(hours=duration)
                     
                     # Check if session is currently active (started but not finished)
@@ -129,12 +158,12 @@ def get_current_f1_sessions():
         logger.error(f"Error getting F1 sessions: {e}")
         return [], []
 
-def is_f1_session_active():
+def is_f1_session_active() -> bool:
     """Check if any F1 session is currently active"""
     active_sessions, _ = get_current_f1_sessions()
     return len(active_sessions) > 0
 
-def should_update_data():
+def should_update_data() -> bool:
     """Check if we should update data based on races completed"""
     global championship_data
     
@@ -302,7 +331,7 @@ def fetch_f1_data(year=None):
     except Exception as e:
         logger.error(f"Error fetching F1 data: {e}")
 
-def calculate_championship_odds(standings, races_completed, total_races):
+def calculate_championship_odds(standings: List[Dict[str, Any]], races_completed: int, total_races: int) -> Dict[str, float]:
     """Calculate championship winning probability for each driver using Monte Carlo simulation"""
     
     if not standings or races_completed == 0:
@@ -311,69 +340,91 @@ def calculate_championship_odds(standings, races_completed, total_races):
     remaining_races = total_races - races_completed
     
     if remaining_races == 0:
-        # Season complete
-        odds = {}
-        winner_points = standings[0]['points']
-        for driver in standings:
-            odds[driver['abbreviation']] = 100.0 if driver['points'] == winner_points else 0.0
-        return odds
+        return _calculate_final_season_odds(standings)
     
-    # Points for positions (current F1 points system)
-    points_system = [25, 18, 15, 12, 10, 8, 6, 4, 2, 1] + [0] * 10
-    
-    # Monte Carlo simulation
-    n_simulations = 10000
+    return _run_monte_carlo_simulation(standings, remaining_races)
+
+
+def _calculate_final_season_odds(standings: List[Dict[str, Any]]) -> Dict[str, float]:
+    """Calculate odds when season is complete"""
+    odds = {}
+    winner_points = standings[0]['points']
+    for driver in standings:
+        odds[driver['abbreviation']] = 100.0 if driver['points'] == winner_points else 0.0
+    return odds
+
+
+def _run_monte_carlo_simulation(standings: List[Dict[str, Any]], remaining_races: int) -> Dict[str, float]:
+    """Run Monte Carlo simulation to predict championship odds"""
     wins = {driver['abbreviation']: 0 for driver in standings}
     
-    for _ in range(n_simulations):
+    for _ in range(MONTE_CARLO_SIMULATIONS):
         # Copy current points
         sim_points = {driver['abbreviation']: driver['points'] for driver in standings}
         
         # Simulate remaining races
         for _ in range(remaining_races):
-            # Generate race result based on current form
-            drivers = list(sim_points.keys())
-            
-            # Weight by current standings and average position
-            weights = []
-            for driver in standings:
-                # Better average position = higher weight
-                position_weight = 1.0 / (driver['average_position'] ** 1.5)
-                # Current points leader gets slight advantage
-                points_weight = (driver['points'] / max(1, standings[0]['points'])) ** 0.5
-                weights.append(position_weight * points_weight)
-            
-            # Add randomness
-            weights = np.array(weights)
-            weights = weights + np.random.normal(0, 0.3, len(weights))
-            weights = np.maximum(weights, 0.01)  # Ensure positive weights
-            weights = weights / weights.sum()
-            
-            # Simulate race finish
-            race_order = np.random.choice(drivers, size=len(drivers), replace=False, p=weights)
-            
-            # Award points
-            for pos, driver_abbr in enumerate(race_order[:10]):
-                sim_points[driver_abbr] += points_system[pos]
+            race_result = _simulate_single_race(standings)
+            _award_race_points(sim_points, race_result)
         
-        # Determine winner
+        # Determine championship winner for this simulation
         winner = max(sim_points.items(), key=lambda x: x[1])[0]
         wins[winner] += 1
     
-    # Convert to percentages
-    odds = {driver: (count / n_simulations) * 100 for driver, count in wins.items()}
+    # Convert win counts to percentages
+    return {driver: (count / MONTE_CARLO_SIMULATIONS) * 100 for driver, count in wins.items()}
+
+
+def _simulate_single_race(standings: List[Dict[str, Any]]) -> List[str]:
+    """Simulate a single race and return driver finishing order"""
+    drivers = [driver['abbreviation'] for driver in standings]
+    
+    # Calculate driver weights based on current form
+    weights = _calculate_driver_weights(standings)
+    
+    # Add randomness to weights
+    weights = weights + np.random.normal(0, RANDOMNESS_STANDARD_DEVIATION, len(weights))
+    weights = np.maximum(weights, MINIMUM_WEIGHT)  # Ensure positive weights
+    weights = weights / weights.sum()  # Normalize
+    
+    # Generate race finishing order
+    return np.random.choice(drivers, size=len(drivers), replace=False, p=weights).tolist()
+
+
+def _calculate_driver_weights(standings: List[Dict[str, Any]]) -> np.ndarray:
+    """Calculate driver performance weights for race simulation"""
+    weights = []
+    leader_points = max(1, standings[0]['points'])  # Avoid division by zero
+    
+    for driver in standings:
+        # Better average position = higher weight (inverse relationship)
+        position_weight = 1.0 / (driver['average_position'] ** POSITION_WEIGHT_EXPONENT)
+        
+        # Current points leader gets advantage
+        points_weight = (driver['points'] / leader_points) ** 0.5
+        
+        weights.append(position_weight * points_weight)
+    
+    return np.array(weights)
+
+
+def _award_race_points(sim_points: Dict[str, int], race_result: List[str]) -> None:
+    """Award points to drivers based on race finishing positions"""
+    for position, driver_abbr in enumerate(race_result[:10]):  # Only top 10 get points
+        sim_points[driver_abbr] += F1_POINTS_SYSTEM[position]
     
     return odds
 
 @app.route('/')
-def index():
-    """Main page showing championship odds and driver progression"""
+def index() -> str:
+    """Serve the main dashboard HTML page with championship odds and driver progression"""
     return render_template('index.html')
+
 
 @app.route('/api/data')
 @app.route('/api/data/<int:year>')
-def get_data(year=None):
-    """API endpoint for fetching data for a specific year"""
+def get_data(year: Optional[int] = None) -> Dict[str, Any]:
+    """API endpoint for fetching championship data for a specific year"""
     global seasons_data
     
     if year is None:
@@ -413,8 +464,8 @@ def get_data(year=None):
 
 @app.route('/api/charts')
 @app.route('/api/charts/<int:year>')
-def get_charts(year=None):
-    """Generate Plotly charts for visualization"""
+def get_charts(year: Optional[int] = None) -> Dict[str, Any]:
+    """Generate Plotly charts for data visualization"""
     global seasons_data
     
     if year is None:
@@ -436,7 +487,8 @@ def get_charts(year=None):
     # Only create odds chart for current year
     odds_chart = None
     if year == datetime.now().year and odds:
-        drivers = [d['abbreviation'] for d in standings[:10]]  # Top 10 drivers
+        top_drivers = standings[:TOP_DRIVERS_DISPLAY_COUNT]
+        drivers = [d['abbreviation'] for d in top_drivers]
         probabilities = [odds.get(d, 0) for d in drivers]
         
         odds_chart = go.Figure(data=[
@@ -462,8 +514,9 @@ def get_charts(year=None):
     
     # Points chart for historical seasons
     elif year < datetime.now().year:
-        drivers = [d['abbreviation'] for d in standings[:10]]  # Top 10 drivers
-        points = [d['points'] for d in standings[:10]]
+        top_drivers = standings[:TOP_DRIVERS_DISPLAY_COUNT]
+        drivers = [d['abbreviation'] for d in top_drivers]
+        points = [d['points'] for d in top_drivers]
         
         odds_chart = go.Figure(data=[
             go.Bar(
@@ -519,9 +572,7 @@ def get_charts(year=None):
                     positions.append(None)
             
             if any(p is not None for p in positions):
-                # Thinner lines for cleaner look
-                line_width = 1.5
-                marker_size = 6
+                # Use chart configuration constants
                 
                 traces.append(go.Scatter(
                     x=races,
@@ -529,12 +580,12 @@ def get_charts(year=None):
                     mode='lines+markers',
                     name=f"{driver_abbr} (P{idx+1})",
                     line=dict(
-                        width=line_width,
+                        width=CHART_LINE_WIDTH,
                         color=colors[idx],
                         dash='dot'  # Dotted lines for all
                     ),
                     marker=dict(
-                        size=marker_size,
+                        size=CHART_MARKER_SIZE,
                         color=colors[idx],
                         line=dict(color='white', width=0.5)
                     ),
@@ -692,4 +743,4 @@ scheduler.add_job(
 preload_historical_data()
 
 if __name__ == '__main__':
-    app.run(debug=True, host='0.0.0.0', port=5050)
+    app.run(debug=False, host='0.0.0.0', port=5050)
